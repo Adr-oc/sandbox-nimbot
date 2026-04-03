@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<!--
+  Niimbot B1 Label Designer & Printer
+  Usage:
+    1. pip install flask niimprint pillow flask-cors pyserial
+    2. Connect Niimbot B1 via USB cable
+    3. python print_server.py
+    4. Open http://localhost:5000 in any browser
+    5. Design label → Click Print
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Niimbot B1 Label Printer</title>
+<style>
+  :root {
+    --bg: #1a1a2e;
+    --surface: #16213e;
+    --surface2: #0f3460;
+    --accent: #e94560;
+    --green: #00c853;
+    --red: #ff1744;
+    --yellow: #ffd600;
+    --text: #eee;
+    --text2: #aaa;
+    --radius: 8px;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    background: var(--surface);
+    padding: 14px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid #ffffff12;
+  }
+  header h1 { font-size: 1.2rem; font-weight: 600; }
+  header h1 span { color: var(--accent); }
+  .status-badge {
+    display: flex; align-items: center; gap: 8px;
+    font-size: .85rem; color: var(--text2);
+  }
+  .status-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--red); transition: background .3s;
+  }
+  .status-dot.connected { background: var(--green); }
+  .status-dot.checking  { background: var(--yellow); }
+  main {
+    flex: 1; display: flex; gap: 20px; padding: 20px;
+    max-width: 1200px; width: 100%; margin: 0 auto;
+  }
+  @media (max-width: 800px) { main { flex-direction: column; } }
+  .panel {
+    background: var(--surface); border-radius: var(--radius);
+    padding: 20px; border: 1px solid #ffffff0a;
+  }
+  .panel h2 {
+    font-size: 1rem; margin-bottom: 16px; color: var(--accent);
+    text-transform: uppercase; letter-spacing: .5px; font-weight: 600;
+  }
+  .left { flex: 1; display: flex; flex-direction: column; gap: 16px; }
+  .right { width: 420px; display: flex; flex-direction: column; gap: 16px; }
+  @media (max-width: 800px) { .right { width: 100%; } }
+  label {
+    display: block; font-size: .78rem; color: var(--text2);
+    margin-bottom: 4px; text-transform: uppercase; letter-spacing: .3px;
+  }
+  input[type="text"], input[type="number"], select {
+    width: 100%; padding: 8px 12px; background: var(--bg);
+    border: 1px solid #ffffff18; border-radius: 6px;
+    color: var(--text); font-size: .9rem; outline: none;
+    transition: border-color .2s;
+  }
+  input:focus, select:focus { border-color: var(--accent); }
+  .row { display: flex; gap: 10px; align-items: flex-end; }
+  .row > * { flex: 1; }
+  .field { margin-bottom: 12px; }
+  .toggle-group {
+    display: flex; gap: 0; border-radius: 6px;
+    overflow: hidden; border: 1px solid #ffffff18; margin-bottom: 12px;
+  }
+  .toggle-group button {
+    flex: 1; padding: 8px; background: var(--bg); color: var(--text2);
+    border: none; cursor: pointer; font-size: .85rem; transition: all .2s;
+  }
+  .toggle-group button.active { background: var(--accent); color: #fff; }
+  .canvas-wrapper {
+    background: #fff; border-radius: var(--radius);
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden;
+  }
+  canvas#labelCanvas { display: block; max-width: 100%; }
+  .btn {
+    padding: 10px 20px; border: none; border-radius: 6px;
+    font-size: .9rem; font-weight: 600; cursor: pointer;
+    transition: all .2s; display: inline-flex;
+    align-items: center; justify-content: center; gap: 8px;
+  }
+  .btn-primary {
+    background: var(--accent); color: #fff;
+    width: 100%; padding: 14px; font-size: 1rem;
+  }
+  .btn-primary:hover:not(:disabled) { filter: brightness(1.15); }
+  .btn-primary:disabled { opacity: .4; cursor: not-allowed; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .spinner {
+    display: none; width: 18px; height: 18px;
+    border: 2px solid #fff4; border-top-color: #fff;
+    border-radius: 50%; animation: spin .6s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  footer {
+    background: var(--surface); padding: 8px 24px;
+    font-size: .8rem; color: var(--text2);
+    border-top: 1px solid #ffffff0a;
+    display: flex; justify-content: space-between;
+  }
+  .printer-info {
+    font-size: .82rem; color: var(--text2); padding: 8px 12px;
+    background: var(--bg); border-radius: 6px; margin-top: 8px;
+    min-height: 24px;
+  }
+  .printer-info.error { color: var(--red); }
+  #debug { color: var(--red); font-size: .8rem; padding: 4px 24px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1><span>Niimbot B1</span> Label Printer</h1>
+  <div class="status-badge">
+    <div class="status-dot" id="statusDot"></div>
+    <span id="statusText">Checking...</span>
+  </div>
+</header>
+
+<main>
+  <div class="left">
+    <div class="panel">
+      <h2>Template</h2>
+      <div class="row">
+        <div class="field">
+          <label for="template">Preset</label>
+          <select id="template">
+            <option value="product">Product Label</option>
+            <option value="asset">Asset Tag</option>
+            <option value="badge">Employee Badge</option>
+            <option value="shipping">Shipping Label</option>
+            <option value="custom">Custom</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="paperSize">Paper Size</label>
+          <select id="paperSize">
+            <option value="50x70" selected>50 x 70 mm</option>
+            <option value="50x30">50 x 30 mm</option>
+            <option value="40x30">40 x 30 mm</option>
+            <option value="40x20">40 x 20 mm</option>
+            <option value="30x20">30 x 20 mm</option>
+            <option value="50x40">50 x 40 mm</option>
+            <option value="40x60">40 x 60 mm</option>
+            <option value="custom">Custom...</option>
+          </select>
+        </div>
+      </div>
+      <div class="row" id="customSizeRow" style="display:none">
+        <div class="field">
+          <label for="customW">Width (mm)</label>
+          <input type="number" id="customW" value="50" min="10" max="60">
+        </div>
+        <div class="field">
+          <label for="customH">Height (mm)</label>
+          <input type="number" id="customH" value="30" min="10" max="100">
+        </div>
+      </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Label Content</h2>
+      <div class="row">
+        <div class="field" style="flex:3">
+          <label for="line1">Line 1 (Large / Bold)</label>
+          <input type="text" id="line1" value="Product Name">
+        </div>
+        <div class="field" style="flex:1">
+          <label for="size1">Size</label>
+          <input type="number" id="size1" value="28" min="10" max="60">
+        </div>
+      </div>
+      <div class="row">
+        <div class="field" style="flex:3">
+          <label for="line2">Line 2 (Medium)</label>
+          <input type="text" id="line2" value="SKU-12345">
+        </div>
+        <div class="field" style="flex:1">
+          <label for="size2">Size</label>
+          <input type="number" id="size2" value="18" min="8" max="40">
+        </div>
+      </div>
+      <div class="row">
+        <div class="field" style="flex:3">
+          <label for="line3">Line 3 (Small)</label>
+          <input type="text" id="line3" value="">
+        </div>
+        <div class="field" style="flex:1">
+          <label for="size3">Size</label>
+          <input type="number" id="size3" value="13" min="8" max="30">
+        </div>
+      </div>
+
+      <label style="margin-top:4px">Code Type</label>
+      <div class="toggle-group">
+        <button id="togBarcode" class="active" onclick="setCodeType('barcode')">Barcode</button>
+        <button id="togQr" onclick="setCodeType('qr')">QR Code</button>
+        <button id="togNone" onclick="setCodeType('none')">None</button>
+      </div>
+      <div class="field">
+        <label for="codeValue">Code Value</label>
+        <input type="text" id="codeValue" value="123456789012">
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Print Settings</h2>
+      <div class="row">
+        <div class="field">
+          <label for="quantity">Quantity (1-10)</label>
+          <input type="number" id="quantity" value="1" min="1" max="10">
+        </div>
+        <div class="field">
+          <label for="density">Density: <span id="densityVal">3</span></label>
+          <input type="range" id="density" min="1" max="5" value="3">
+        </div>
+      </div>
+      <div class="row" style="gap:10px">
+        <button class="btn btn-primary" id="printBtn" disabled onclick="doPrint()" style="flex:3">
+          <span class="spinner" id="printSpinner"></span>
+          Print Label
+        </button>
+        <button class="btn btn-primary" id="testBtn" disabled onclick="doTestPrint()" style="flex:2;background:#0f3460">
+          Test Print
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="right">
+    <div class="panel" style="flex:1;display:flex;flex-direction:column">
+      <h2>Preview (<span id="previewSize">400 x 240</span> px)</h2>
+      <div class="canvas-wrapper">
+        <canvas id="labelCanvas" width="384" height="240"></canvas>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Printer Info</h2>
+      <div class="printer-info" id="printerInfo">Connecting...</div>
+    </div>
+  </div>
+</main>
+
+<div id="debug"></div>
+
+<footer>
+  <span id="footerMsg">Ready</span>
+  <span id="footerTime"></span>
+</footer>
+
+<!-- Load libraries at end of body -->
+<script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+
+<script>
+// ===========================================================================
+// Debug helper - shows errors on page
+// ===========================================================================
+window.onerror = function(msg, url, line) {
+  document.getElementById("debug").textContent = "JS Error: " + msg + " (line " + line + ")";
+};
+
+// ===========================================================================
+// State
+// ===========================================================================
+var SERVER = "http://localhost:5000";
+var serverOk = false;
+var printerOk = false;
+var codeType = "barcode";
+var DPM = 8; // dots per mm (203 DPI)
+var MAX_WIDTH = 384; // B1 print head max width in dots (48mm)
+
+// ===========================================================================
+// DOM refs
+// ===========================================================================
+function el(id) { return document.getElementById(id); }
+var canvas = el("labelCanvas");
+var ctx = canvas.getContext("2d");
+
+// ===========================================================================
+// Paper size
+// ===========================================================================
+var PAPER_SIZES = {
+  "50x70": [50, 70],
+  "50x30": [50, 30],
+  "40x30": [40, 30],
+  "40x20": [40, 20],
+  "30x20": [30, 20],
+  "50x40": [50, 40],
+  "40x60": [40, 60]
+};
+
+function updatePaperSize() {
+  var sel = el("paperSize").value;
+  el("customSizeRow").style.display = sel === "custom" ? "flex" : "none";
+  var w, h;
+  if (sel === "custom") {
+    w = parseInt(el("customW").value) || 50;
+    h = parseInt(el("customH").value) || 30;
+  } else {
+    var size = PAPER_SIZES[sel];
+    w = size[0]; h = size[1];
+  }
+  canvas.width = Math.min(w * DPM, MAX_WIDTH);
+  canvas.height = h * DPM;
+  el("previewSize").textContent = canvas.width + " x " + canvas.height;
+  renderCanvas();
+}
+
+el("paperSize").addEventListener("change", updatePaperSize);
+el("customW").addEventListener("input", updatePaperSize);
+el("customH").addEventListener("input", updatePaperSize);
+
+// Set initial canvas size (50x70mm)
+(function() {
+  var size = PAPER_SIZES["50x70"];
+  canvas.width = Math.min(size[0] * DPM, MAX_WIDTH);
+  canvas.height = size[1] * DPM;
+})();
+
+// ===========================================================================
+// Templates
+// ===========================================================================
+var TEMPLATES = {
+  product:  { line1: "Product Name",   line2: "SKU-12345",      line3: new Date().toISOString().slice(0,10), code: "barcode", codeValue: "123456789012" },
+  asset:    { line1: "Asset Name",     line2: "SN-00001",       line3: "IT Dept",          code: "qr",      codeValue: "ASSET-00001" },
+  badge:    { line1: "Jane Doe",       line2: "Engineering",    line3: "ID: 10042",        code: "barcode",  codeValue: "EMP10042" },
+  shipping: { line1: "New York, NY",   line2: "TRK-9876543210", line3: "Express 2-Day",    code: "barcode",  codeValue: "9876543210" },
+  custom:   { line1: "",               line2: "",               line3: "",                  code: "none",     codeValue: "" }
+};
+
+el("template").addEventListener("change", function() {
+  var t = TEMPLATES[el("template").value];
+  if (!t) return;
+  el("line1").value = t.line1;
+  el("line2").value = t.line2;
+  el("line3").value = t.line3;
+  el("codeValue").value = t.codeValue;
+  setCodeType(t.code);
+});
+
+// Set initial date
+el("line3").value = new Date().toISOString().slice(0, 10);
+
+// ===========================================================================
+// Code type toggle
+// ===========================================================================
+function setCodeType(type) {
+  codeType = type;
+  el("togBarcode").className = type === "barcode" ? "active" : "";
+  el("togQr").className = type === "qr" ? "active" : "";
+  el("togNone").className = type === "none" ? "active" : "";
+  renderCanvas();
+}
+
+// ===========================================================================
+// Canvas rendering
+// ===========================================================================
+function renderCanvas() {
+  try {
+    var W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, W, H);
+
+    var pad = 12;
+    var y = pad;
+
+    // Line 1 - bold large
+    var s1 = parseInt(el("size1").value) || 28;
+    ctx.fillStyle = "#000000";
+    ctx.textBaseline = "top";
+    ctx.font = "bold " + s1 + "px Arial, sans-serif";
+    ctx.fillText(el("line1").value || "", pad, y);
+    y += s1 + 6;
+
+    // Line 2 - medium
+    var s2 = parseInt(el("size2").value) || 18;
+    ctx.font = s2 + "px Arial, sans-serif";
+    ctx.fillText(el("line2").value || "", pad, y);
+    y += s2 + 6;
+
+    // Line 3 - small
+    var s3 = parseInt(el("size3").value) || 13;
+    ctx.font = s3 + "px Arial, sans-serif";
+    ctx.fillText(el("line3").value || "", pad, y);
+    y += s3 + 10;
+
+    // Code
+    var codeVal = (el("codeValue").value || "").trim();
+    if (!codeVal || codeType === "none") return;
+
+    var remainingH = H - y - pad;
+
+    if (codeType === "barcode") {
+      renderBarcode(codeVal, pad, y, W - pad * 2, remainingH);
+    } else if (codeType === "qr") {
+      renderQR(codeVal, pad, y, remainingH);
+    }
+  } catch (e) {
+    el("debug").textContent = "Render error: " + e.message;
+  }
+}
+
+function renderBarcode(value, x, y, maxW, maxH) {
+  if (typeof JsBarcode === "undefined") {
+    ctx.font = "12px Arial";
+    ctx.fillStyle = "#cc0000";
+    ctx.fillText("JsBarcode library not loaded", x, y);
+    return;
+  }
+  var offCanvas = document.createElement("canvas");
+  try {
+    JsBarcode(offCanvas, value, {
+      format: "CODE128",
+      width: 2,
+      height: Math.min(maxH - 14, 80),
+      displayValue: true,
+      fontSize: 12,
+      margin: 0,
+      background: "#ffffff",
+      lineColor: "#000000"
+    });
+    var scale = Math.min(maxW / offCanvas.width, maxH / offCanvas.height, 1);
+    ctx.drawImage(offCanvas, x, y, offCanvas.width * scale, offCanvas.height * scale);
+  } catch (e) {
+    ctx.font = "12px Arial";
+    ctx.fillStyle = "#cc0000";
+    ctx.fillText("Barcode error: " + e.message, x, y);
+  }
+}
+
+function renderQR(value, x, y, maxH) {
+  if (typeof qrcode === "undefined") {
+    ctx.font = "12px Arial";
+    ctx.fillStyle = "#cc0000";
+    ctx.fillText("QR library not loaded", x, y);
+    return;
+  }
+  try {
+    var qr = qrcode(0, "M");
+    qr.addData(value);
+    qr.make();
+
+    var modules = qr.getModuleCount();
+    var size = Math.min(maxH, 140);
+    var cellSize = size / modules;
+
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(x, y, size, size);
+    ctx.fillStyle = "#000000";
+
+    for (var row = 0; row < modules; row++) {
+      for (var col = 0; col < modules; col++) {
+        if (qr.isDark(row, col)) {
+          ctx.fillRect(
+            x + col * cellSize,
+            y + row * cellSize,
+            Math.ceil(cellSize),
+            Math.ceil(cellSize)
+          );
+        }
+      }
+    }
+  } catch (e) {
+    ctx.font = "12px Arial";
+    ctx.fillStyle = "#cc0000";
+    ctx.fillText("QR error: " + e.message, x, y);
+  }
+}
+
+// ===========================================================================
+// Test pattern
+// ===========================================================================
+function drawTestPattern() {
+  var W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#000000";
+  ctx.strokeStyle = "#000000";
+  ctx.lineWidth = 2;
+
+  var m = 4; // margin from edge
+  var mark = 30; // corner mark size
+
+  // Border rectangle
+  ctx.strokeRect(m, m, W - m*2, H - m*2);
+
+  // Corner marks - TOP LEFT
+  ctx.fillRect(m, m, mark, mark);
+  ctx.font = "bold 14px Arial";
+  ctx.textBaseline = "top";
+  ctx.fillText("TL", m + mark + 4, m + 4);
+
+  // TOP RIGHT
+  ctx.fillRect(W - m - mark, m, mark, mark);
+  ctx.textAlign = "right";
+  ctx.fillText("TR", W - m - mark - 4, m + 4);
+
+  // BOTTOM LEFT
+  ctx.textAlign = "left";
+  ctx.fillRect(m, H - m - mark, mark, mark);
+  ctx.textBaseline = "bottom";
+  ctx.fillText("BL", m + mark + 4, H - m - 4);
+
+  // BOTTOM RIGHT
+  ctx.textAlign = "right";
+  ctx.fillRect(W - m - mark, H - m - mark, mark, mark);
+  ctx.fillText("BR", W - m - mark - 4, H - m - 4);
+
+  // Center crosshair
+  var cx = W / 2, cy = H / 2;
+  ctx.beginPath();
+  ctx.moveTo(cx - 25, cy); ctx.lineTo(cx + 25, cy);
+  ctx.moveTo(cx, cy - 25); ctx.lineTo(cx, cy + 25);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Center label
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  ctx.font = "bold 16px Arial";
+  ctx.fillText("CENTER", cx, cy + 30);
+
+  // Middle edges
+  // Top center
+  ctx.textBaseline = "top";
+  ctx.fillText("TOP", cx, m + 6);
+  ctx.fillRect(cx - 15, m, 30, 4);
+
+  // Bottom center
+  ctx.textBaseline = "bottom";
+  ctx.fillText("BOTTOM", cx, H - m - 6);
+  ctx.fillRect(cx - 15, H - m - 4, 30, 4);
+
+  // Left center
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText("L", m + 6, cy);
+  ctx.fillRect(m, cy - 2, 4, 4);
+
+  // Right center
+  ctx.textAlign = "right";
+  ctx.fillText("R", W - m - 6, cy);
+  ctx.fillRect(W - m - 4, cy - 2, 4, 4);
+
+  // Size info at center
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  ctx.font = "13px Arial";
+  ctx.fillText(W + " x " + H + " px", cx, cy + 50);
+  ctx.fillText(Math.round(W/DPM) + " x " + Math.round(H/DPM) + " mm", cx, cy + 66);
+
+  // Quarter lines (dashed)
+  ctx.setLineDash([4, 4]);
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  // Horizontal quarters
+  ctx.moveTo(m, H * 0.25); ctx.lineTo(W - m, H * 0.25);
+  ctx.moveTo(m, H * 0.75); ctx.lineTo(W - m, H * 0.75);
+  // Vertical quarters
+  ctx.moveTo(W * 0.25, m); ctx.lineTo(W * 0.25, H - m);
+  ctx.moveTo(W * 0.75, m); ctx.lineTo(W * 0.75, H - m);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Quarter labels
+  ctx.font = "11px Arial";
+  ctx.fillText("1/4", cx, H * 0.25 + 4);
+  ctx.fillText("3/4", cx, H * 0.75 + 4);
+
+  // Reset text align
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+}
+
+function doTestPrint() {
+  drawTestPattern();
+
+  var btn = el("testBtn");
+  var footer = el("footerMsg");
+  btn.disabled = true;
+  footer.textContent = "Printing test pattern...";
+
+  var dataUrl = canvas.toDataURL("image/png");
+  var density = parseInt(el("density").value) || 3;
+
+  fetch(SERVER + "/print", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ image: dataUrl, quantity: 1, density: density }),
+    signal: AbortSignal.timeout(30000)
+  })
+    .then(function(res) { return res.json(); })
+    .then(function(data) {
+      if (data.success) {
+        footer.textContent = "Test pattern printed! Check label alignment.";
+      } else {
+        footer.textContent = "Test error: " + (data.error || "Unknown");
+      }
+    })
+    .catch(function(e) {
+      footer.textContent = "Test failed: " + (e.message || e);
+    })
+    .finally(function() {
+      btn.disabled = !printerOk;
+    });
+}
+
+// ===========================================================================
+// Input listeners
+// ===========================================================================
+["line1","line2","line3","size1","size2","size3","codeValue"].forEach(function(id) {
+  el(id).addEventListener("input", renderCanvas);
+});
+
+el("density").addEventListener("input", function() {
+  el("densityVal").textContent = el("density").value;
+});
+
+// ===========================================================================
+// Health check
+// ===========================================================================
+function checkHealth() {
+  var dot = el("statusDot");
+  var txt = el("statusText");
+  var info = el("printerInfo");
+
+  dot.className = "status-dot checking";
+
+  fetch(SERVER + "/health", { signal: AbortSignal.timeout(3000) })
+    .then(function(res) { return res.json(); })
+    .then(function(data) {
+      serverOk = true;
+      printerOk = data.printer === "connected";
+      if (printerOk) {
+        dot.className = "status-dot connected";
+        txt.textContent = "Printer connected";
+        var pi = data.info || {};
+        info.className = "printer-info";
+        var lines = [];
+        if (pi.serial) lines.push("Serial: " + pi.serial);
+        if (pi.battery != null) lines.push("Battery: " + pi.battery + "%");
+        if (pi.sw_version) lines.push("FW: v" + pi.sw_version);
+        if (pi.paper) {
+          var p = pi.paper;
+          lines.push("Paper: " + p.remaining + "/" + p.total_labels + " labels left");
+          lines.push("Roll: " + p.barcode + " (type " + p.type + ")");
+        }
+        info.innerHTML = lines.join("<br>") || "Connected";
+      } else {
+        dot.className = "status-dot";
+        txt.textContent = "Server OK — printer disconnected";
+        info.className = "printer-info error";
+        info.textContent = "Printer not detected. Check USB cable and power.";
+      }
+      el("printBtn").disabled = !printerOk;
+      el("testBtn").disabled = !printerOk;
+    })
+    .catch(function() {
+      serverOk = false;
+      printerOk = false;
+      dot.className = "status-dot";
+      txt.textContent = "Server offline";
+      info.className = "printer-info error";
+      info.textContent = "Start the print server: python print_server.py";
+      el("printBtn").disabled = true;
+    });
+}
+
+checkHealth();
+setInterval(checkHealth, 3000);
+
+// ===========================================================================
+// Print
+// ===========================================================================
+function doPrint() {
+  var btn = el("printBtn");
+  var spinner = el("printSpinner");
+  var footer = el("footerMsg");
+
+  btn.disabled = true;
+  spinner.style.display = "inline-block";
+  footer.textContent = "Printing...";
+
+  var dataUrl = canvas.toDataURL("image/png");
+  var quantity = Math.max(1, Math.min(parseInt(el("quantity").value) || 1, 10));
+  var density = parseInt(el("density").value) || 3;
+
+  fetch(SERVER + "/print", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ image: dataUrl, quantity: quantity, density: density }),
+    signal: AbortSignal.timeout(30000)
+  })
+    .then(function(res) { return res.json(); })
+    .then(function(data) {
+      if (data.success) {
+        footer.textContent = "Printed " + quantity + " label(s) successfully.";
+      } else {
+        footer.textContent = "Print error: " + (data.error || "Unknown error");
+      }
+    })
+    .catch(function(e) {
+      footer.textContent = "Print failed: " + (e.message || e);
+    })
+    .finally(function() {
+      spinner.style.display = "none";
+      btn.disabled = !printerOk;
+    });
+}
+
+// ===========================================================================
+// Initial render + clock
+// ===========================================================================
+renderCanvas();
+
+el("footerTime").textContent = new Date().toLocaleTimeString();
+setInterval(function() {
+  el("footerTime").textContent = new Date().toLocaleTimeString();
+}, 1000);
+</script>
+</body>
+</html>
